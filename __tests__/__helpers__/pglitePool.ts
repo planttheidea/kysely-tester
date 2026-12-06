@@ -1,9 +1,9 @@
-import { PGlite } from '@electric-sql/pglite';
 import { CamelCasePlugin, Kysely, PGliteDialect } from 'kysely';
 import type { MigrationState, PglitePoolConfig } from '../../src/pglite/internalTypes.js';
 import { wipePglite } from '../../src/pglite/wipe.js';
 import type { AnyKysely } from '../../src/types.js';
 import { up as createCategoryTable } from './pgliteCategoryTable.js';
+import { PGlite } from './pgliteDriver.js';
 import { up as createWidgetTable } from './pgliteWidgetTable.js';
 
 const STEPS = [
