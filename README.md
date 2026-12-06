@@ -133,6 +133,21 @@ the stretches where nothing touches a database.
 `getPooledPglite` collapses the two steps into one for the cases where the deferred wait does not matter, and
 `resetPooledPglite` discards everything the current test wrote without giving up the lease.
 
+#### What a lease starts from
+
+Every lease, and every `resetPooledPglite`, starts at exactly the state `establish` left: the same schema, the same
+sequence positions, and the same rows in every table. That includes rows the migrations seeded, such as a catalog entry,
+a settings singleton or the migrator's own bookkeeping. A test can insert into, update or delete from a seeded table,
+and the next test leased that instance still sees the original rows.
+
+The reset picks the cheapest way to get there:
+
+- **Nothing written:** nothing to do.
+- **Only tables that started empty were written:** those tables are truncated.
+- **A seeded table was written (or a seeded table references one that started empty):** every table is emptied and the
+  seeded rows are written back, all in one transaction.
+- **DDL ran:** the instance is wiped and `establish` runs again.
+
 ## The `sqlite` factory
 
 ```ts

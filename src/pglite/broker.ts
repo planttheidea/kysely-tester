@@ -23,17 +23,95 @@ const TABLE_QUERY = `
   ORDER BY table_schema, table_name
 `;
 
+// Finds every foreign key that points from one table at another, with both ends
+// quoted the same way `TABLE_QUERY`'s results are.
+const FOREIGN_KEY_QUERY = `
+  SELECT
+    '"' || referencing_namespace.nspname || '"."' || referencing.relname || '"' AS referencing,
+    '"' || referenced_namespace.nspname || '"."' || referenced.relname || '"' AS referenced
+  FROM pg_catalog.pg_constraint constraint_
+  JOIN pg_catalog.pg_class referencing ON referencing.oid = constraint_.conrelid
+  JOIN pg_catalog.pg_namespace referencing_namespace ON referencing_namespace.oid = referencing.relnamespace
+  JOIN pg_catalog.pg_class referenced ON referenced.oid = constraint_.confrelid
+  JOIN pg_catalog.pg_namespace referenced_namespace ON referenced_namespace.oid = referenced.relnamespace
+  WHERE constraint_.contype = 'f'
+`;
+
+// Generated columns are left out because Postgres refuses a value for them, and
+// computes the same one again from the columns that are restored.
+const INSERTABLE_COLUMN_QUERY = `
+  SELECT quote_ident(attname) AS name FROM pg_catalog.pg_attribute
+  WHERE attrelid = $1::regclass AND attnum > 0 AND NOT attisdropped AND attgenerated = ''
+  ORDER BY attnum
+`;
+
+// `start_value` stands in for a sequence nothing has drawn from yet, which
+// `pg_sequences` reports as a null `last_value`.
+const SEQUENCE_QUERY = `
+  SELECT
+    format('%I.%I', schemaname, sequencename) AS name,
+    coalesce(last_value, start_value)::text AS value,
+    last_value IS NOT NULL AS called
+  FROM pg_catalog.pg_sequences
+  ORDER BY schemaname, sequencename
+`;
+
+const SEQUENCE_RESTORE_QUERY = `
+  SELECT setval(name::regclass, value::bigint, called)
+  FROM unnest($1::text[], $2::text[], $3::boolean[]) AS sequence(name, value, called)
+`;
+
+interface SeededTable {
+  /** The columns a restore writes, which is every one but the generated ones. */
+  columns: string[];
+  name: string;
+}
+
+/**
+ * What a migration state looks like, shared by every instance brought to it.
+ *
+ * Only the shape lives here — which tables exist, and which of them `establish`
+ * put rows in. The rows themselves belong to the instance (see `Snapshot`).
+ */
 interface Baseline {
-  /** Sequence positions the moment `establish` finished, so a used one still counts as a write. */
-  sequences: string;
+  /**
+   * Whether truncating `truncatable` would cascade into a seeded table, which a
+   * foreign key from a seeded table to an empty one is enough for. The fast path
+   * cannot be trusted for a state like that, so every write takes the restore.
+   */
+  cascadesIntoSeeded: boolean;
+  /** Tables `establish` left rows in, and so the ones a reset has to put back. */
+  seeded: SeededTable[];
   /** Tables the reset empties — every table except the ones `establish` seeded. */
   truncatable: string[];
-  /** Reads back which of `truncatable` hold rows, and where the sequences stand. */
+  /** Reads back which of `truncatable` hold rows, where the sequences stand, and what the seeded tables hold. */
   writeQuery: string;
+}
+
+/**
+ * Exactly what one instance held the moment `establish` finished.
+ *
+ * Kept per instance rather than with the shared `Baseline`, because `establish`
+ * is only deterministic in its shape: a migrator's bookkeeping rows carry the
+ * time they were written, and so differ between any two instances.
+ */
+interface Snapshot {
+  /** The rows of each table in `Baseline.seeded`, in the same order, as composite literals. */
+  rows: string[][];
+  sequences: SequencePosition[];
+  /** The write state as it read when `establish` finished. */
+  written: WriteState;
+}
+
+interface SequencePosition {
+  called: boolean;
+  name: string;
+  value: string;
 }
 
 interface WriteState {
   populated: string;
+  seeded: string;
   sequences: string;
 }
 
@@ -42,6 +120,7 @@ interface PoolEntry {
   db: AnyKysely;
   instance: PgliteInstance;
   leased: boolean;
+  snapshot: Snapshot | null;
   state: MigrationState;
 }
 
@@ -73,22 +152,37 @@ async function getTables(instance: PgliteInstance): Promise<string[]> {
  * sequence half is the reason a table reading empty is not enough on its own: a
  * test that inserted and then deleted its own rows leaves a sequence advanced,
  * and only `RESTART IDENTITY` puts that back.
+ *
+ * The seeded half hashes every row of every table `establish` left rows in.
+ * Asking whether those tables are empty says nothing — they never are — so the
+ * only way to see a test's insert, update or delete there is to compare what
+ * they hold. `ONLY` keeps an inheritance parent from counting its children's
+ * rows, which are hashed (and restored) as their own table's.
  */
-function createWriteQuery(tables: string[]): string {
-  const candidates = tables
+function createWriteQuery(truncatable: string[], seeded: string[]): string {
+  const candidates = truncatable
     .map((table) => `('${table.replaceAll("'", "''")}', EXISTS(SELECT 1 FROM ${table}))`)
     .join(', ');
   const populated =
-    tables.length === 0
+    truncatable.length === 0
       ? `''`
       : `coalesce((
           SELECT string_agg(name, E'\\x01' ORDER BY name)
           FROM (VALUES ${candidates}) AS candidate(name, populated)
           WHERE populated
         ), '')`;
+  const seededHash =
+    seeded.length === 0
+      ? `''`
+      : `md5(concat_ws(',', ${seeded
+          .map(
+            (table) =>
+              `(SELECT count(*)::text || ':' || md5(coalesce(string_agg(t::text, ',' ORDER BY t::text), '')) FROM ONLY ${table} AS t)`,
+          )
+          .join(', ')}))`;
 
   return `
-    SELECT ${populated} AS populated, coalesce((
+    SELECT ${populated} AS populated, ${seededHash} AS seeded, coalesce((
       SELECT md5(string_agg(
         schemaname || '.' || sequencename || ':' || coalesce(last_value::text, ''),
         ',' ORDER BY schemaname, sequencename
@@ -100,7 +194,7 @@ function createWriteQuery(tables: string[]): string {
 async function getWriteState(instance: PgliteInstance, writeQuery: string): Promise<WriteState> {
   const { rows } = await instance.query<WriteState>(writeQuery);
 
-  return rows[0] ?? { populated: '', sequences: '' };
+  return rows[0] ?? { populated: '', seeded: '', sequences: '' };
 }
 
 function getPopulatedTables(state: WriteState): string[] {
@@ -109,22 +203,121 @@ function getPopulatedTables(state: WriteState): string[] {
 
 /**
  * Reads the shape a given migration state leaves behind: which tables the reset
- * is allowed to empty, and where the sequences start.
+ * is allowed to empty, which it has to put back as they were, and whether a
+ * truncate of the first set would reach into the second.
  *
- * The tables `establish` seeds are the ones a truncate has to leave alone — the
- * migrator's own bookkeeping, without which the next rebuild would try to
- * replay migrations over a live schema.
+ * The tables `establish` seeds include the migrator's own bookkeeping, without
+ * which the next rebuild would try to replay migrations over a live schema — and
+ * any rows a migration inserts itself, which a test is just as free to change.
  */
 async function readBaseline(instance: PgliteInstance): Promise<Baseline> {
   const tables = await getTables(instance);
-  const seeded = await getWriteState(instance, createWriteQuery(tables));
-  const truncatable = tables.filter((table) => !getPopulatedTables(seeded).includes(table));
+  const populated = getPopulatedTables(await getWriteState(instance, createWriteQuery(tables, [])));
+  const truncatable = tables.filter((table) => !populated.includes(table));
+  const seededNames = tables.filter((table) => populated.includes(table));
+  const seeded: SeededTable[] = [];
+
+  for (const name of seededNames) {
+    const { rows } = await instance.query<{ name: string }>(INSERTABLE_COLUMN_QUERY, [name]);
+
+    seeded.push({ columns: rows.map((row) => row.name), name });
+  }
+
+  const { rows: foreignKeys } = await instance.query<{ referenced: string; referencing: string }>(FOREIGN_KEY_QUERY);
 
   return {
-    sequences: seeded.sequences,
+    cascadesIntoSeeded: foreignKeys.some(
+      ({ referenced, referencing }) => truncatable.includes(referenced) && seededNames.includes(referencing),
+    ),
+    seeded,
     truncatable,
-    writeQuery: createWriteQuery(truncatable),
+    writeQuery: createWriteQuery(truncatable, seededNames),
   };
+}
+
+/** Reads back everything a restore needs to put an instance where `establish` left it. */
+async function readSnapshot(instance: PgliteInstance, baseline: Baseline): Promise<Snapshot> {
+  const rows: string[][] = [];
+
+  for (const table of baseline.seeded) {
+    // Physical order, so a test reading without an `ORDER BY` sees the rows
+    // come back the way they would have from a fresh `establish`.
+    const { rows: result } = await instance.query<{ rows: string[] }>(
+      `SELECT array(SELECT t::text FROM ONLY ${table.name} AS t ORDER BY t.ctid) AS rows`,
+    );
+
+    rows.push(result[0]?.rows ?? []);
+  }
+
+  const { rows: sequences } = await instance.query<SequencePosition>(SEQUENCE_QUERY);
+
+  return {
+    rows,
+    sequences,
+    written: await getWriteState(instance, baseline.writeQuery),
+  };
+}
+
+/**
+ * Puts every sequence back where `establish` left it.
+ *
+ * `RESTART IDENTITY` alone is not enough: it returns a sequence to its start,
+ * which is only where `establish` left it if nothing was ever drawn from it —
+ * and it never touches a sequence no truncated table owns.
+ */
+async function restoreSequences(instance: PgliteInstance, snapshot: Snapshot): Promise<void> {
+  if (snapshot.sequences.length === 0) {
+    return;
+  }
+
+  await instance.query(SEQUENCE_RESTORE_QUERY, [
+    snapshot.sequences.map((sequence) => sequence.name),
+    snapshot.sequences.map((sequence) => sequence.value),
+    snapshot.sequences.map((sequence) => sequence.called),
+  ]);
+}
+
+/**
+ * Empties every table and writes the seeded rows back, in one transaction.
+ *
+ * Replica mode is what makes the order of the inserts irrelevant: foreign keys
+ * are enforced by triggers, and so are whatever audit or denormalizing triggers
+ * a migration hung off a seeded table, none of which should fire for rows that
+ * were already consistent when they were read. `OVERRIDING SYSTEM VALUE` lets
+ * an identity column take back the value it had rather than drawing a new one.
+ */
+async function restoreSeeded(instance: PgliteInstance, baseline: Baseline, snapshot: Snapshot): Promise<void> {
+  const tables = [...baseline.truncatable, ...baseline.seeded.map((table) => table.name)];
+
+  await instance.query('BEGIN');
+
+  try {
+    await instance.query('SET LOCAL session_replication_role = replica');
+    await instance.query(`TRUNCATE ${tables.join(', ')} RESTART IDENTITY CASCADE`);
+
+    for (const [index, table] of baseline.seeded.entries()) {
+      const rows = snapshot.rows[index] ?? [];
+
+      if (rows.length === 0 || table.columns.length === 0) {
+        continue;
+      }
+
+      const selected = table.columns.map((column) => `(seeded_row::${table.name}).${column}`).join(', ');
+
+      await instance.query(
+        `INSERT INTO ${table.name} (${table.columns.join(', ')}) OVERRIDING SYSTEM VALUE
+         SELECT ${selected} FROM unnest($1::text[]) AS seeded_row`,
+        [rows],
+      );
+    }
+
+    await restoreSequences(instance, snapshot);
+    await instance.query('COMMIT');
+  } catch (error) {
+    await instance.query('ROLLBACK');
+
+    throw error;
+  }
 }
 
 /**
@@ -170,23 +363,32 @@ export async function createPglitePool(config: PglitePoolConfig): Promise<Pglite
     await config.establish(db, undefined);
     await createSchemaChangeDetector(instance);
 
+    const baseline = await getBaseline(instance, undefined);
+
     entries.push({
-      baseline: await getBaseline(instance, undefined),
+      baseline,
       db,
       instance,
       leased: false,
+      snapshot: await readSnapshot(instance, baseline),
       state: undefined,
     });
   }
 
   /**
-   * Empties the tables rather than rebuilding the schema.
+   * Puts the data back to exactly what `establish` left, rather than rebuilding
+   * the schema.
    *
    * Replaying every migration is what a test file used to pay once; charging it
    * to every test instead is what made an early pool slower than the thing it
    * replaced. A truncate leaves schema, views, triggers and sequences in place,
    * which is all a test needed from the rebuild — but only for a test that left
    * the schema alone, which is what the detector is asked first.
+   *
+   * Most tests only write to tables that started empty, and for those emptying
+   * them again is enough. A test that touched a seeded table — a catalog row, a
+   * settings singleton — gets every table emptied and the seeded rows written
+   * back, which is still far cheaper than a migration replay.
    */
   async function clearEntry(entry: PoolEntry): Promise<void> {
     if (stopping) {
@@ -195,26 +397,42 @@ export async function createPglitePool(config: PglitePoolConfig): Promise<Pglite
 
     await endTransaction(entry.instance);
 
-    const baseline = entry.baseline;
+    const { baseline, snapshot } = entry;
     const { armed, changed } = await getSchemaChangeStatus(entry.instance);
 
-    if (baseline === null || changed || !armed) {
+    if (baseline === null || snapshot === null || changed || !armed) {
       await setEntryState(entry, entry.state);
 
       return;
     }
 
     const written = await getWriteState(entry.instance, baseline.writeQuery);
+    const seededChanged = written.seeded !== snapshot.written.seeded;
 
     // A test that read and wrote nothing needs no clearing at all, and plenty of
     // them do exactly that — every assertion about the schema itself, for one.
-    if (written.populated === '' && written.sequences === baseline.sequences) {
+    if (written.populated === '' && written.sequences === snapshot.written.sequences && !seededChanged) {
+      return;
+    }
+
+    if (seededChanged || baseline.cascadesIntoSeeded) {
+      try {
+        await restoreSeeded(entry.instance, baseline, snapshot);
+      } catch (error) {
+        // Something in a seeded row did not survive the trip through its text
+        // form. A rebuild is slower, but it cannot get the rows wrong.
+        log(`failed to restore seeded rows, rebuilding instead: ${getErrorDetail(error)}`);
+        await setEntryState(entry, entry.state);
+      }
+
       return;
     }
 
     if (baseline.truncatable.length > 0) {
       await entry.instance.query(`TRUNCATE ${baseline.truncatable.join(', ')} RESTART IDENTITY CASCADE`);
     }
+
+    await restoreSequences(entry.instance, snapshot);
   }
 
   async function setEntryState(entry: PoolEntry, state: MigrationState): Promise<void> {
@@ -224,7 +442,10 @@ export async function createPglitePool(config: PglitePoolConfig): Promise<Pglite
     // and so `wipe` dropping the schema it lives in cannot leave it half-armed.
     await createSchemaChangeDetector(entry.instance);
 
-    entry.baseline = await getBaseline(entry.instance, state);
+    const baseline = await getBaseline(entry.instance, state);
+
+    entry.baseline = baseline;
+    entry.snapshot = await readSnapshot(entry.instance, baseline);
     entry.state = state;
   }
 
@@ -282,6 +503,7 @@ export async function createPglitePool(config: PglitePoolConfig): Promise<Pglite
     // The state is unknown after a failed rebuild, so the next lease to take
     // this instance rebuilds rather than trusting a truncate.
     entry.baseline = null;
+    entry.snapshot = null;
 
     const next = waiting.shift();
 
