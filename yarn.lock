@@ -204,10 +204,17 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@electric-sql/pglite@npm:^0.5.6":
-  version: 0.5.8
-  resolution: "@electric-sql/pglite@npm:0.5.8"
-  checksum: 10/6c614347c7333eaea5d189d385c0de5436862712a7f41e2d15a3287184e86f98889d714c638bfbd02bd2c9e4d161ed3e14e1cde019609b4a7f70c3215147d553
+"@electric-sql/pglite-0.5@npm:@electric-sql/pglite@^0.5.6":
+  version: 0.5.17
+  resolution: "@electric-sql/pglite@npm:0.5.17"
+  checksum: 10/6399ae1ea30734731f7f47f7526c19ad7a9ba13a5749318676960c77145b64a8f090e656c7d56243d7c4b7f1c4565896fa40e104d2d1bcba0ea8ed5616b2dcb6
+  languageName: node
+  linkType: hard
+
+"@electric-sql/pglite@npm:^0.6.0":
+  version: 0.6.1
+  resolution: "@electric-sql/pglite@npm:0.6.1"
+  checksum: 10/fe8289242234f8d990e9c87aa275ff715e6838fe2c7b478e5e0db2b3b9ec130056c96e944bce0f6b6428286dde7cf54a203c67f3d86484cd409aa4da302481c2
   languageName: node
   linkType: hard
 
@@ -873,7 +880,8 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@planttheidea/kysely-tester@workspace:."
   dependencies:
-    "@electric-sql/pglite": "npm:^0.5.6"
+    "@electric-sql/pglite": "npm:^0.6.0"
+    "@electric-sql/pglite-0.5": "npm:@electric-sql/pglite@^0.5.6"
     "@planttheidea/build-tools": "npm:^2.0.8"
     "@types/better-sqlite3": "npm:^9.6.0"
     "@types/node": "npm:^24.13.3"

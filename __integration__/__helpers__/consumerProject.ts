@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { execa } from 'execa';
+import { isPgliteLegacy, PGLITE_LEGACY_PACKAGE } from '../../__tests__/__helpers__/pgliteVersion.js';
 
 export interface ConsumerProject {
   cleanup: () => Promise<void>;
@@ -134,6 +135,19 @@ function getDevDependencyRange(name: string): string {
   const manifest = JSON.parse(readFileSync(join(PACKAGE_ROOT, 'package.json'), 'utf8')) as {
     devDependencies: Record<string, string>;
   };
+
+  // The legacy run installs the real package name at the alias's range, since a
+  // consumer on the older driver has it under its own name, not ours.
+  if (name === '@electric-sql/pglite' && isPgliteLegacy()) {
+    const aliased = manifest.devDependencies[PGLITE_LEGACY_PACKAGE];
+    const prefix = `npm:${name}@`;
+
+    if (!aliased?.startsWith(prefix)) {
+      throw new Error(`"${PGLITE_LEGACY_PACKAGE}" must be a devDependency of the form "${prefix}<range>".`);
+    }
+
+    return aliased.slice(prefix.length);
+  }
 
   const range = manifest.devDependencies[name];
 
