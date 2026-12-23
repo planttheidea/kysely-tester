@@ -148,12 +148,12 @@ declare function createPooledPglite<Schema>(options?: PooledPgliteOptions): Kyse
 /**
  * Waits for the lease `createPooledPglite` asked for.
  *
- * Taking a connection through Kysely afterwards looks redundant — the lease is
- * already held — but it is what makes `destroy` work. Kysely only marks its
- * driver initialized on the first connection it hands out, and only a driver it
- * considers initialized is one it will destroy. A test that leases a database
- * and never queries it would otherwise hold the instance until its worker
- * process exited, and the run would stall on whichever test asked next.
+ * Taking the lease through a Kysely connection, rather than from the driver
+ * directly, is what makes `destroy` work. Kysely only destroys a driver it
+ * started itself, and does nothing for any other. A test that timed out while
+ * its lease was queued would otherwise be sent the instance later and hold it
+ * until its worker process exited, and the run would stall on whichever test
+ * asked next.
  */
 declare function connectPooledPglite(db: AnyKysely): Promise<void>;
 /**

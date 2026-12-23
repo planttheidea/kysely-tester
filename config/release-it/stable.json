@@ -4,6 +4,12 @@
     "tagName": "v${version}"
   },
   "hooks": {
-    "before:init": ["npm run format:check", "npm run typecheck", "npm run lint", "npm run test", "npm run build"]
+    "before:init": [
+      "npm run format:check",
+      "npm run typecheck",
+      "npm run lint",
+      "npm run build",
+      "TEST_DIST_BUILT=1 npm run test"
+    ]
   }
 }
