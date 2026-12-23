@@ -151,7 +151,7 @@ async function getTables(instance: PgliteInstance): Promise<string[]> {
  * spend more time walking that loop than running the query it was helping. The
  * sequence half is the reason a table reading empty is not enough on its own: a
  * test that inserted and then deleted its own rows leaves a sequence advanced,
- * and only `RESTART IDENTITY` puts that back.
+ * and nothing but `restoreSequences` puts that back.
  *
  * The seeded half hashes every row of every table `establish` left rows in.
  * Asking whether those tables are empty says nothing — they never are — so the
@@ -261,7 +261,7 @@ async function readSnapshot(instance: PgliteInstance, baseline: Baseline): Promi
 /**
  * Puts every sequence back where `establish` left it.
  *
- * `RESTART IDENTITY` alone is not enough: it returns a sequence to its start,
+ * `RESTART IDENTITY` would not be enough: it returns a sequence to its start,
  * which is only where `establish` left it if nothing was ever drawn from it —
  * and it never touches a sequence no truncated table owns.
  */
@@ -386,9 +386,9 @@ export async function createPglitePool(config: PglitePoolConfig): Promise<Pglite
    * the schema alone, which is what the detector is asked first.
    *
    * Most tests only write to tables that started empty, and for those emptying
-   * them again is enough. A test that touched a seeded table — a catalog row, a
-   * settings singleton — gets every table emptied and the seeded rows written
-   * back, which is still far cheaper than a migration replay.
+   * the ones they wrote to is enough. A test that touched a seeded table — a
+   * catalog row, a settings singleton — gets every table emptied and the seeded
+   * rows written back, which is still far cheaper than a migration replay.
    */
   async function clearEntry(entry: PoolEntry): Promise<void> {
     if (stopping) {
@@ -428,8 +428,14 @@ export async function createPglitePool(config: PglitePoolConfig): Promise<Pglite
       return;
     }
 
-    if (baseline.truncatable.length > 0) {
-      await entry.instance.query(`TRUNCATE ${baseline.truncatable.join(', ')} RESTART IDENTITY CASCADE`);
+    const populated = getPopulatedTables(written);
+
+    // Only what was written, because a truncate costs the same for a table that
+    // is already empty. The cascade is for the empty tables that reference one
+    // of these, which Postgres would otherwise refuse to truncate. Nothing is
+    // populated when a test deleted its own rows, and only sequences moved.
+    if (populated.length > 0) {
+      await entry.instance.query(`TRUNCATE ${populated.join(', ')} CASCADE`);
     }
 
     await restoreSequences(entry.instance, snapshot);
@@ -499,11 +505,15 @@ export async function createPglitePool(config: PglitePoolConfig): Promise<Pglite
     return entry.state === state && entry.baseline !== null;
   }
 
-  function surrenderEntry(entry: PoolEntry): void {
-    // The state is unknown after a failed rebuild, so the next lease to take
-    // this instance rebuilds rather than trusting a truncate.
+  /** Makes the next lease to take this instance rebuild it, whatever state it asks for. */
+  function requireRebuild(entry: PoolEntry): void {
     entry.baseline = null;
     entry.snapshot = null;
+  }
+
+  function surrenderEntry(entry: PoolEntry): void {
+    // The state is unknown after a failed rebuild, so a truncate cannot be trusted.
+    requireRebuild(entry);
 
     const next = waiting.shift();
 
@@ -520,8 +530,32 @@ export async function createPglitePool(config: PglitePoolConfig): Promise<Pglite
    * Answers the releasing worker straight away and clears behind it. The test
    * that just finished has nothing left to learn from the wait, and the next
    * one only blocks if the pool is actually contended.
+   *
+   * A first waiter that wants another state gets the instance uncleared, since
+   * it rebuilds the instance anyway and would throw the clearing away.
    */
   function releaseEntry(entry: PoolEntry): void {
+    const first = waiting[0];
+
+    if (first && first.state !== entry.state && !stopping) {
+      // Taken off the queue before the wait below, so another release cannot
+      // serve it as well.
+      waiting.shift();
+      requireRebuild(entry);
+
+      void endTransaction(entry.instance)
+        .catch((error: unknown) => {
+          // The rebuild runs either way. If the instance really is broken, that
+          // fails too, and reports it to the lease that asked.
+          log(`failed to end the transaction of a pooled database: ${getErrorDetail(error)}`);
+        })
+        .then(() => {
+          first.resolve(entry);
+        });
+
+      return;
+    }
+
     void clearEntry(entry).then(
       () => {
         const next = waiting.shift();

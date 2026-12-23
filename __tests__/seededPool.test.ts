@@ -219,4 +219,118 @@ describe('the fast path', () => {
     expect(await getFilenode(db, 'license')).not.toEqual(filenode);
     expect(await db.selectFrom('license').selectAll().execute()).toEqual([]);
   });
+
+  test('truncates only the tables that were written to', async () => {
+    let license = '';
+    let note = '';
+
+    await withLease(async (db) => {
+      license = await getFilenode(db, 'license');
+      note = await getFilenode(db, 'note');
+      await db.insertInto('note').values({ licenseId: null }).execute();
+    }, 'createLicense');
+
+    const db = await lease('createLicense');
+
+    expect(await getFilenode(db, 'license')).toEqual(license);
+    expect(await getFilenode(db, 'note')).not.toEqual(note);
+    expect(await db.selectFrom('note').selectAll().execute()).toEqual([]);
+
+    const inserted = await db.insertInto('note').values({ licenseId: null }).returning('id').execute();
+
+    expect(inserted).toEqual([{ id: 1 }]);
+  });
+
+  test('puts a sequence back after rows were inserted and deleted again, without a truncate', async () => {
+    let filenode = '';
+
+    await withLease(async (db) => {
+      filenode = await getFilenode(db, 'license');
+      await db.insertInto('license').values({ pluginId: 'shape' }).execute();
+      await db.deleteFrom('license').execute();
+    }, 'createLicense');
+
+    const db = await lease('createLicense');
+
+    expect(await getFilenode(db, 'license')).toEqual(filenode);
+
+    const inserted = await db.insertInto('license').values({ pluginId: 'shape' }).returning('id').execute();
+
+    expect(inserted).toEqual([{ id: 1 }]);
+  });
+});
+
+describe('a contended handover to a different state', () => {
+  /** Queues a lease behind `holder`, and returns once the pool has it waiting. */
+  async function queueLease(holder: AnyKysely, state: SeededStep): Promise<{ db: AnyKysely; ready: Promise<void> }> {
+    const db = createPooledPglite({ plugins: [new CamelCasePlugin()], state });
+    const ready = connectPooledPglite(db);
+
+    onTestFinished(async () => {
+      await db.destroy();
+    });
+
+    // The pool shares this event loop, so a few round trips on another socket
+    // are what shows it has read the request, without guessing at a delay.
+    for (let trip = 0; trip < 5; trip += 1) {
+      await sql`select 1`.execute(holder);
+    }
+
+    return { db, ready };
+  }
+
+  test('establishes once per lease after DDL, in the order the leases were asked for', async () => {
+    const establish = vi.spyOn(seededPoolConfig, 'establish');
+
+    onTestFinished(() => {
+      establish.mockRestore();
+    });
+
+    let holder = await lease('createPlugin');
+    const queued = [];
+
+    for (const state of ['createLicense', 'createPlugin', 'createLicense', 'createPlugin'] as const) {
+      queued.push({ ...(await queueLease(holder, state)), state });
+    }
+
+    establish.mockClear();
+
+    const served: SeededStep[] = [];
+
+    for (const { db, ready, state } of queued) {
+      await sql`create table leftover (id integer)`.execute(holder);
+      await holder.destroy();
+      await ready;
+
+      const { rows } = await sql`
+        select to_regclass('leftover') is null as clean, to_regclass('license') is not null as licensed
+      `.execute(db);
+
+      expect(rows).toEqual([{ clean: true, licensed: state === 'createLicense' }]);
+
+      served.push(state);
+      expect(establish.mock.calls.map(([, established]) => established)).toEqual(served);
+      holder = db;
+    }
+  });
+
+  test('ends the transaction the last lease left aborted', async () => {
+    const establish = vi.spyOn(seededPoolConfig, 'establish');
+
+    onTestFinished(() => {
+      establish.mockRestore();
+    });
+
+    const holder = await lease('createPlugin');
+    const { db, ready } = await queueLease(holder, 'createLicense');
+
+    establish.mockClear();
+    await sql`begin`.execute(holder);
+    await expect(sql`select * from missing`.execute(holder)).rejects.toThrow('missing');
+    await holder.destroy();
+    await ready;
+
+    expect(await getPluginIds(db)).toEqual(['shape']);
+    expect(establish).toHaveBeenCalledTimes(1);
+  });
 });
