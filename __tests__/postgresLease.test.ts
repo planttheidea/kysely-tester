@@ -169,6 +169,10 @@ describe('several connections to one lease', () => {
     const { connectionString } = await lease();
     const pool = new Pool({ connectionString });
 
+    // `end` resolves before the server has closed the connection, so releasing
+    // the lease can still cut it off, which the pool reports as an error.
+    pool.on('error', () => undefined);
+
     try {
       const { rows } = await pool.query('SELECT count(*)::int AS count FROM counter');
 
