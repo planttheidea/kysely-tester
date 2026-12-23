@@ -14,11 +14,13 @@
     "@planttheidea/build-tools": "^2.0.8",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^24.13.3",
+    "@types/pg": "^8.23.1",
     "@vitest/coverage-v8": "^4.1.11",
     "better-sqlite3": "^13.0.3",
     "eslint": "^9.39.5",
     "execa": "^10.0.1",
     "kysely": "^0.29.5",
+    "pg": "^8.23.1",
     "prettier": "^3.9.6",
     "release-it": "^21.0.2",
     "rollup": "^4.63.1",
@@ -69,6 +71,7 @@
     "@electric-sql/pglite": ">=0.5.0",
     "better-sqlite3": ">=13.0.0",
     "kysely": ">=0.29.0",
+    "pg": ">=8.0.0",
     "vitest": ">=4.0.0"
   },
   "peerDependenciesMeta": {
@@ -76,6 +79,9 @@
       "optional": true
     },
     "better-sqlite3": {
+      "optional": true
+    },
+    "pg": {
       "optional": true
     }
   },
