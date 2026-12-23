@@ -17,10 +17,9 @@ export interface ConsumerProject {
 
 export interface ConsumerProjectOptions {
   /**
-   * Which drivers the consumer installs. Both by default, because that is what
-   * a project reaching for either half of the package looks like — but each on
-   * its own is the case worth guarding, since both drivers are optional peers
-   * and a consumer who wants one should never have to install the other.
+   * Which drivers the consumer installs. All of them by default, but each on its
+   * own is the case worth guarding, since every driver is an optional peer and a
+   * consumer who wants one should never have to install the others.
    */
   drivers?: readonly Driver[];
 }
@@ -29,6 +28,7 @@ export type Driver = keyof typeof DRIVER_DEPENDENCIES;
 
 const DRIVER_DEPENDENCIES = {
   pglite: ['@electric-sql/pglite'],
+  postgres: ['pg'],
   sqlite: ['better-sqlite3'],
 } as const satisfies Record<string, readonly string[]>;
 
@@ -71,7 +71,7 @@ export async function packPackage(): Promise<string> {
  */
 export async function createConsumerProject(
   tarball: string,
-  { drivers = ['pglite', 'sqlite'] }: ConsumerProjectOptions = {},
+  { drivers = ['pglite', 'postgres', 'sqlite'] }: ConsumerProjectOptions = {},
 ): Promise<ConsumerProject> {
   const root = await mkdtemp(join(tmpdir(), 'kysely-tester-consumer-'));
 

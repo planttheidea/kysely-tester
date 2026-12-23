@@ -9,6 +9,8 @@ export default defineConfig({
   test: {
     exclude: ['**/__helpers__/**', '**/node_modules/**'],
     globals: true,
+    // The Postgres consumer reads its server's URL out of `TEST_POSTGRES_URL`.
+    globalSetup: ['./__tests__/__helpers__/postgresServerSetup.ts'],
     hookTimeout: 300_000,
     include: ['**/__integration__/**/*.test.ts'],
     testTimeout: 300_000,

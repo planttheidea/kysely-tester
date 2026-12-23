@@ -1,13 +1,29 @@
 # kysely-tester
 
-In-memory database unit and integration testing infrastructure via `kysely`.
+Database unit and integration testing infrastructure via `kysely`.
 
-Two ways to give a test a real database:
+Three ways to give a test a real database:
 
 - **A pooled `pglite` instance** — a live Postgres, migrated once at startup and leased per test. Use it when the thing
   under test is Postgres-specific: views, triggers, `jsonb`, window functions, the migrations themselves.
 - **A `better-sqlite3` factory** — a throwaway in-memory database built per call. Use it when the schema is all you need
   and startup cost matters more than dialect fidelity.
+- **A database on a Postgres server** — cloned per test from a template that was migrated once, and reached by
+  connection string. Use it when a test needs several connections at once, or the code under test opens its own.
+
+### Which one to use
+
+| The test needs                                           | pglite | Postgres | sqlite |
+| -------------------------------------------------------- | :----: | :------: | :----: |
+| Only tables and queries any SQL database has             |  yes   |   yes    |  yes   |
+| Postgres types, views, triggers, or its migrations       |  yes   |   yes    |   no   |
+| Two sessions at once: races, row locks, `pg_locks`       |   no   |   yes    |   no   |
+| A connection string for code that opens its own pool     |   no   |   yes    |   no   |
+| The Postgres version or extensions you run in production |   no   |   yes    |   no   |
+| To run with nothing installed but npm packages           |  yes   |    no    |  yes   |
+
+Start with sqlite if the first row is all you need, and with pglite otherwise. Reach for a server when a test needs one
+of the rows only it can answer. They can be mixed in one suite, and pglite and Postgres can share an `establish`.
 
 ## Installation
 
@@ -16,7 +32,7 @@ yarn add --dev @planttheidea/kysely-tester
 ```
 
 `kysely` and `vitest` are peer dependencies. Add whichever driver you use — `@electric-sql/pglite` for the pool,
-`better-sqlite3` for the factory — as a dev dependency too; both are optional peers.
+`better-sqlite3` for the factory, `pg` for a Postgres server — as a dev dependency too; all are optional peers.
 
 ## The `pglite` pool
 
@@ -148,6 +164,154 @@ The reset picks the cheapest way to get there:
   seeded rows are written back, all in one transaction.
 - **DDL ran:** the instance is wiped and `establish` runs again.
 
+## Postgres databases
+
+For a test that needs a real server: two sessions on one database, or code that takes a connection string and opens its
+own `pg` pool. Each migration state is built once per run as a template, and a lease is a clone of it. Releasing the
+lease drops the clone, so nothing a test did can reach the next one.
+
+You bring the server — a container, a CI service, a local install — and this package creates databases on it. It needs
+Postgres 13 or later and a role with `CREATEDB`. CI covers 15, 18 and 19.
+
+### 1. Point vitest at the server
+
+```ts
+// testing/globalSetup.ts
+import { createPostgresGlobalSetup } from '@planttheidea/kysely-tester';
+
+export const { setup, teardown } = createPostgresGlobalSetup({
+  connectionString: () => process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/postgres',
+});
+```
+
+Name the module in `globalSetup`, as for the pool. The URL can name any database the role can connect to; that database
+itself is never written to.
+
+If your own setup starts the server, pass a function, which is called during `setup`, and wrap the pair:
+
+```ts
+const postgres = createPostgresGlobalSetup({ connectionString: () => server.url });
+
+export async function setup() {
+  await server.start();
+  await postgres.setup();
+}
+
+export async function teardown() {
+  await postgres.teardown();
+  await server.stop();
+}
+```
+
+### 2. Describe the migrations
+
+```ts
+// testing/postgres.ts
+import { createPostgresLeaseFactory } from '@planttheidea/kysely-tester';
+import { CamelCasePlugin } from 'kysely';
+import { onTestFinished } from 'vitest';
+import { establish } from './establish.js';
+
+const { createLease } = createPostgresLeaseFactory({
+  establish,
+  name: 'app',
+  plugins: [new CamelCasePlugin()],
+});
+
+export async function getTestLease() {
+  const lease = createLease();
+
+  // Registered before the wait, so a test that times out during it still releases.
+  onTestFinished(() => lease.release());
+  await lease.connect();
+
+  return lease;
+}
+```
+
+`establish` is the same function the pool takes, but here it runs in the test workers, so this is an ordinary module
+with no path to resolve. `name` tells migration lists apart: two factories in one run that share a name share their
+templates.
+
+`createLease({ state })` takes a `MigrationState` as the pool does, and each state gets its own template. `getLease`
+creates and connects in one step.
+
+### 3. Use as many connections as the test needs
+
+```ts
+test('a second withdrawal waits for the first', async () => {
+  const lease = await getTestLease();
+  const first = lease.getKysely<DB>();
+  const second = lease.getKysely<DB>();
+  let waiting: Promise<unknown> | undefined;
+
+  await first.transaction().execute(async (trx) => {
+    await trx.updateTable('account').set({ balance: 50 }).where('id', '=', 1).execute();
+
+    // Blocks on the row lock the open transaction holds.
+    waiting = second
+      .updateTable('account')
+      .set((eb) => ({ balance: eb('balance', '-', 20) }))
+      .where('id', '=', 1)
+      .execute();
+
+    await vi.waitFor(async () => {
+      // Every database on the server shares `pg_locks`, so narrow it to this one.
+      const { rows } = await sql`
+        SELECT 1 FROM pg_locks JOIN pg_stat_activity USING (pid)
+        WHERE NOT granted AND datname = current_database()
+      `.execute(first);
+
+      expect(rows).toHaveLength(1);
+    });
+  });
+  await waiting;
+
+  const account = await first.selectFrom('account').select('balance').where('id', '=', 1).executeTakeFirstOrThrow();
+
+  expect(account.balance).toBe(30);
+});
+```
+
+Each `getKysely` call opens a pool of its own, accepts `plugins` and `max`, and is closed by `release`. For code that
+connects by itself, pass it `lease.connectionString`.
+
+### What to know
+
+- **Close the pools your code opens.** `release` drops the database whoever is connected, but a `pg` pool that is cut
+  off emits `error`, and Node treats that as an uncaught exception if the pool has no listener for it.
+- **Connections.** Each worker uses one connection while it holds a lease and one more while it builds or waits for a
+  template, and the global setup holds one. Keep `maxWorkers × (2 + connections your test opens) + 1` below the server's
+  `max_connections`, which is 100 by default with 3 of them reserved. A `getKysely` pool opens connections as they are
+  needed, up to 10 unless you set `max`.
+- **The first lease of each state pays for its migrations**, inside that test's own timeout.
+- **Roles belong to the server, not a database**, so a migration that runs `CREATE ROLE` has to accept that it exists.
+  `ALTER DATABASE … SET` is copied to each lease; `GRANT … ON DATABASE` and `ALTER ROLE … IN DATABASE` are not.
+- **A role other than a superuser cannot close a superuser's connection**, so `release` fails while one is open.
+- **Connect directly.** Runs are tracked with session-level advisory locks, which PgBouncer's transaction mode breaks.
+
+### Cleanup
+
+Databases are named `kysely_tester_<run id>_…`, so any number of runs can share a server, and nothing outside that
+pattern is ever dropped. The teardown drops everything its run created, including what a crashed worker held.
+
+A run killed before its teardown leaves its databases behind, and the next `setup` drops them. A run holds an advisory
+lock for as long as it lasts, so one that is still going is recognized and left alone. Pass `removeLeftovers: false` to
+turn this off.
+
+### Cost
+
+Medians of 40 leases taken one at a time, from a synthetic list of 40 migrations, on a machine doing other work. Both
+include connecting and one query:
+
+| Per test              | Postgres 18       | Postgres 19       |
+| --------------------- | ----------------- | ----------------- |
+| Run every migration   | 230 ms, drop 19   | 202 ms, drop 15   |
+| Lease from a template | 53 ms, release 22 | 43 ms, release 18 |
+
+The lease does not get slower as migrations are added, except for the size of what they leave behind. Leasing from many
+workers at once is slower for each, since they share one server's disk.
+
 ## The `sqlite` factory
 
 ```ts
@@ -246,6 +410,12 @@ are always reported, debugging or not.
 
 Node 22.6 or later. The pool process imports your config module directly, so it relies on Node's built-in type stripping
 to read it as TypeScript.
+
+## Development
+
+`npm test` needs a Postgres server. It uses the one `TEST_POSTGRES_URL` names, or starts a `postgres:18` container if
+that is not set, which takes Docker. `TEST_POSTGRES_IMAGE` picks another image, and `npm run test:postgres-19` runs the
+Postgres tests against 19.
 
 ## License
 

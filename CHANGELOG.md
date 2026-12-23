@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2.0
+
+### Features
+
+- **Postgres:** Added `createPostgresLeaseFactory` and `createPostgresGlobalSetup`, which lease databases from a real
+  Postgres server. Each migration state is built once per run as a template and cloned per test. A lease has a
+  connection string and accepts any number of connections, for tests that need two sessions or code that opens its own
+  pool. `pg` is a new optional peer dependency. The pglite pool and the sqlite factory are unchanged.
+
+### Internal
+
+- Added a GitHub Actions workflow that runs the suites against Postgres 15, 18 and 19, and both supported pglite
+  versions. Locally the tests start a Postgres container, unless `TEST_POSTGRES_URL` is set. `npm run test:postgres-19`
+  runs the Postgres tests against 19, and `release:scripts` includes it.
+
 ## 1.1.1
 
 ### Bug fixes

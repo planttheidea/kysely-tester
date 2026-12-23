@@ -7,18 +7,20 @@
   "bugs": {
     "url": "https://github.com/planttheidea/kysely-tester/issues"
   },
-  "description": "In-memory database unit and integration testing infrastructure via `kysely`",
+  "description": "Database unit and integration testing infrastructure via `kysely`",
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.0",
     "@electric-sql/pglite-0.5": "npm:@electric-sql/pglite@^0.5.6",
     "@planttheidea/build-tools": "^2.0.8",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^24.13.3",
+    "@types/pg": "^8.23.1",
     "@vitest/coverage-v8": "^4.1.11",
     "better-sqlite3": "^13.0.3",
     "eslint": "^9.39.5",
     "execa": "^10.0.1",
     "kysely": "^0.29.5",
+    "pg": "^8.23.1",
     "prettier": "^3.9.6",
     "release-it": "^21.0.2",
     "rollup": "^4.63.1",
@@ -69,6 +71,7 @@
     "@electric-sql/pglite": ">=0.5.0",
     "better-sqlite3": ">=13.0.0",
     "kysely": ">=0.29.0",
+    "pg": ">=8.0.0",
     "vitest": ">=4.0.0"
   },
   "peerDependenciesMeta": {
@@ -76,6 +79,9 @@
       "optional": true
     },
     "better-sqlite3": {
+      "optional": true
+    },
+    "pg": {
       "optional": true
     }
   },
@@ -97,11 +103,12 @@
     "release:alpha": "release-it --config=config/release-it/alpha.json",
     "release:beta": "release-it --config=config/release-it/beta.json",
     "release:rc": "release-it --config=config/release-it/rc.json",
-    "release:scripts": "npm run format:check && npm run typecheck && npm run lint && npm run test && npm run test:pglite-0.5 && npm run build",
+    "release:scripts": "npm run format:check && npm run typecheck && npm run lint && npm run test && npm run test:pglite-0.5 && npm run test:postgres-19 && npm run build",
     "release:stable": "release-it --config=config/release-it/stable.json",
     "test": "npm run test:unit && npm run test:integration",
     "test:integration": "vitest run --config=config/vitest.integration.config.ts",
     "test:pglite-0.5": "PGLITE_LEGACY=1 npm run test",
+    "test:postgres-19": "TEST_POSTGRES_IMAGE=postgres:19 npm run test:unit -- postgres",
     "test:unit": "npm run build:dist && vitest run --config=config/vitest.config.ts",
     "typecheck": "tsc --noEmit"
   },

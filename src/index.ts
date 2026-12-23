@@ -9,6 +9,17 @@ export type { DomainMetadata, ExtensionMetadata } from './pglite/introspection.j
 export { getDomain, getDomains, getExtension, getExtensions } from './pglite/introspection.js';
 export type { MigrationState, PgliteInstance, PglitePoolConfig } from './pglite/internalTypes.js';
 export { wipePglite } from './pglite/wipe.js';
+export { createPostgresGlobalSetup } from './postgres/globalSetup.js';
+export type {
+  PostgresGlobalSetup,
+  PostgresGlobalSetupOptions,
+  PostgresKyselyOptions,
+  PostgresLease,
+  PostgresLeaseFactory,
+  PostgresLeaseFactoryConfig,
+  PostgresLeaseOptions,
+} from './postgres/internalTypes.js';
+export { createPostgresLeaseFactory } from './postgres/lease.js';
 export { createMockSqliteDatabaseFactory } from './sqlite/index.js';
 export type { FactoryConfig, MockSqliteDatabaseFactory, Options } from './sqlite/internalTypes.js';
 export type { AnyKysely } from './types.js';

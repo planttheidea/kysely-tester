@@ -255,6 +255,123 @@ declare function getExtensions<const Names extends string[] | readonly string[]>
  */
 declare function wipePglite(db: AnyKysely): Promise<void>;
 
+interface PostgresLeaseFactoryConfig {
+    /**
+     * Brings an empty database to the requested migration state. Runs once per
+     * state per run, against the database every lease of that state is cloned from.
+     */
+    establish: (db: AnyKysely, state: MigrationState) => Promise<void>;
+    /**
+     * Identifies this migration list among the others in the same run. Two
+     * factories that share a name share their databases, so give each list its own.
+     */
+    name: string;
+    /** Plugins for the instance `establish` is given, and the default for `getKysely`. */
+    plugins?: KyselyPlugin[];
+}
+interface PostgresLeaseOptions {
+    /** How far to migrate the leased database. Defaults to the whole migration list. */
+    state?: MigrationState;
+}
+interface PostgresKyselyOptions {
+    /** The most connections this instance opens at once. Defaults to `pg`'s own, which is 10. */
+    max?: number;
+    /** Used in place of the factory's own plugins. */
+    plugins?: KyselyPlugin[];
+}
+/** One database, held by one test until it is released. */
+interface PostgresLease {
+    /**
+     * Waits for the database to exist. Calling it again returns the same promise.
+     *
+     * Kept apart from `createLease` so that `release` can be registered as a
+     * teardown first: a test that times out during the wait has abandoned it, and
+     * only a teardown that is already registered can give the database back.
+     */
+    connect: () => Promise<void>;
+    /**
+     * Where the database is, for code that opens its own connections. Holds the
+     * server's credentials. Throws unless the lease is connected.
+     */
+    readonly connectionString: string;
+    /**
+     * A Kysely instance with its own `pg` pool on the leased database. Call it
+     * again for one that shares nothing with the first. Each is closed by
+     * `release`, so there is no need to destroy it.
+     */
+    getKysely: <Schema>(options?: PostgresKyselyOptions) => Kysely<Schema>;
+    /**
+     * Drops the database, closing whatever is still connected to it. Safe to call
+     * more than once, and before or during `connect`.
+     */
+    release: () => Promise<void>;
+}
+interface PostgresLeaseFactory {
+    /** Describes a lease without contacting the server. `connect` is what takes it. */
+    createLease: (options?: PostgresLeaseOptions) => PostgresLease;
+    /** Creates a lease and connects it, for when nothing needs to happen in between. */
+    getLease: (options?: PostgresLeaseOptions) => Promise<PostgresLease>;
+}
+interface PostgresGlobalSetupOptions {
+    /**
+     * A `postgres://` URL for a role with `CREATEDB`, naming any database it can
+     * connect to. Every other database is created from there.
+     *
+     * Pass a function when the URL is only known once a server has started. It is
+     * called during `setup`.
+     */
+    connectionString: string | (() => Promise<string> | string);
+    /**
+     * Whether `setup` drops the databases of earlier runs that were killed before
+     * their teardown. A run that is still going is never touched. Defaults to `true`.
+     */
+    removeLeftovers?: boolean;
+}
+interface PostgresGlobalSetup {
+    setup: () => Promise<void>;
+    teardown: () => Promise<void>;
+}
+
+/**
+ * Builds the `setup`/`teardown` pair a vitest `globalSetup` module exports, for
+ * tests that lease databases from a Postgres server.
+ *
+ * Starting and stopping the server is the caller's job. When that happens in the
+ * same module, call these from its own `setup` and `teardown`:
+ *
+ * ```ts
+ * const postgres = createPostgresGlobalSetup({ connectionString: () => server.url });
+ *
+ * export async function setup() {
+ *   await server.start();
+ *   await postgres.setup();
+ * }
+ *
+ * export async function teardown() {
+ *   await postgres.teardown();
+ *   await server.stop();
+ * }
+ * ```
+ */
+declare function createPostgresGlobalSetup(options: PostgresGlobalSetupOptions): PostgresGlobalSetup;
+
+/**
+ * Leases real Postgres databases, each a copy of one that was migrated once.
+ *
+ * Unlike a pglite lease, one of these takes any number of connections, and has a
+ * connection string to give to code that opens its own. It needs the server
+ * `createPostgresGlobalSetup` was pointed at.
+ *
+ * ```ts
+ * export const { createLease } = createPostgresLeaseFactory({ establish, name: 'app' });
+ *
+ * const lease = createLease();
+ * onTestFinished(() => lease.release());
+ * await lease.connect();
+ * ```
+ */
+declare function createPostgresLeaseFactory(config: PostgresLeaseFactoryConfig): PostgresLeaseFactory;
+
 type Migrations<Config extends FactoryConfig> = Config['migrationOrder'][number] | null;
 interface FactoryConfig {
     /** Migration names, in the order they should run. */
@@ -305,5 +422,5 @@ interface MockSqliteDatabaseFactory<Config extends FactoryConfig> {
  */
 declare function createMockSqliteDatabaseFactory<const Config extends FactoryConfig>(config: Config): MockSqliteDatabaseFactory<Config>;
 
-export { connectPooledPglite, createMockSqliteDatabaseFactory, createPglitePoolGlobalSetup, createPooledPglite, extendExpect, getDomain, getDomains, getExtension, getExtensions, getPooledPglite, getTable, getTables, resetPooledPglite, wipePglite };
-export type { AnyKysely, DomainMetadata, ExtendExpectOptions, ExtensionMetadata, FactoryConfig, MigrationState, MockSqliteDatabaseFactory, Options, PgliteInstance, PglitePoolConfig, PglitePoolGlobalSetup, PglitePoolGlobalSetupOptions, PooledPgliteOptions };
+export { connectPooledPglite, createMockSqliteDatabaseFactory, createPglitePoolGlobalSetup, createPooledPglite, createPostgresGlobalSetup, createPostgresLeaseFactory, extendExpect, getDomain, getDomains, getExtension, getExtensions, getPooledPglite, getTable, getTables, resetPooledPglite, wipePglite };
+export type { AnyKysely, DomainMetadata, ExtendExpectOptions, ExtensionMetadata, FactoryConfig, MigrationState, MockSqliteDatabaseFactory, Options, PgliteInstance, PglitePoolConfig, PglitePoolGlobalSetup, PglitePoolGlobalSetupOptions, PooledPgliteOptions, PostgresGlobalSetup, PostgresGlobalSetupOptions, PostgresKyselyOptions, PostgresLease, PostgresLeaseFactory, PostgresLeaseFactoryConfig, PostgresLeaseOptions };
