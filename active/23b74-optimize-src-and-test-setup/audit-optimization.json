@@ -1,0 +1,122 @@
+{
+  "23b74:audit-optimization:performance-engineer:every-test-run-starts-everything": {
+    "kind": "runtime",
+    "severity": "issue",
+    "name": "A one-file test run builds the bundle and starts both databases",
+    "description": "Running one 3-test file that needs no database takes about 8.4s, of which 2ms is tests.",
+    "detail": "`test:unit` always runs the full four-output rollup build first, then `config/vitest.config.ts` runs both global setups in series: the pglite pool boots two instances, then Docker starts Postgres. All of it happens for columnName, toHaveColumn, toHaveColumns, sqlite and postgresConnectionString, which use neither. `test:postgres-19` starts the pglite pool for Postgres-only files too. The build is needed by the pglite pool fork (dist/es/pool.mjs), publicApi and postgresGlobalSetup, not by the rest.",
+    "recommendation": "Split the unit config into vitest projects by what the files need: none, pglite, postgres. Give each only its own global setup and none to the root config, whose setups vitest always runs. Make the build a prerequisite of only the projects that read dist. The full run must keep every test and the fresh-build guarantee.",
+    "location": "config/vitest.config.ts, package.json (test:unit, test:postgres-19)",
+    "evidence": "build:dist 3.57s (median, 5 runs, range 3.55 to 3.76). `vitest run columnName` with both global setups 4.88s (median, 3 runs, range 4.77 to 4.89). Same file under a config with no global setup 0.66s (median, 3 runs, range 0.63 to 0.69). Wall clock, 16 cores, Node 26.13, postgres:18 image already pulled. Few runs, but the gap is far beyond the spread."
+  },
+  "23b74:audit-optimization:performance-engineer:release-checks-build-eight-times": {
+    "kind": "runtime",
+    "severity": "issue",
+    "name": "The release checks build the same source eight times",
+    "description": "`release:scripts` runs build:dist 8 times on unchanged source, about 29s, and each integration run packs twice.",
+    "detail": "`npm test` builds once for unit and twice for integration, because consumer.test.ts and optionalDrivers.test.ts each call packPackage, which builds and packs. `release:scripts` runs `npm test` twice (current and legacy pglite, 6 builds), then test:postgres-19 (1) and build (1). The pglite and Postgres versions change what the tests load, not what rollup emits. packPackage also never removes its temp directory: 12 were left in /tmp on this machine, 568K in all.",
+    "recommendation": "Pack once in the integration global setup, hand the tarball path to both files, and remove it in teardown. Separate building from the test scripts that release:scripts chains, so it builds once up front while a direct test run still cannot use a stale dist.",
+    "location": "package.json (scripts), __integration__/__helpers__/consumerProject.ts:52, __integration__/consumer.test.ts:17, __integration__/optionalDrivers.test.ts:22",
+    "evidence": "8 builds (count, from reading the script chain; release:scripts was not run) at 3.57s each (median, 5 runs, range 3.55 to 3.76)."
+  },
+  "23b74:audit-optimization:performance-engineer:reset-truncates-every-table": {
+    "kind": "runtime",
+    "severity": "risk",
+    "name": "A pglite reset truncates every table when one was written",
+    "description": "A test that writes one row pays to truncate every table: 13ms at 20 tables and 39ms at 60, against under 1ms.",
+    "detail": "clearEntry already knows which tables hold rows (`written.populated`), but only checks whether that list is empty, then truncates all of `baseline.truncatable`. Runs after every test that writes to a table that started empty, and holds the instance while it does. At 20 tables, 1,000 writing tests spend about 12s on it. This repo's fixtures have 2 tables, so its own suite hides the cost. restoreSequences already puts every sequence back, so RESTART IDENTITY on the untouched tables adds nothing. When only a sequence moved, no truncate is needed at all.",
+    "recommendation": "On the fast path, truncate only the populated tables, keeping CASCADE, and let restoreSequences handle the sequences. Leave the seeded-restore path alone. Prove it with the existing pool and seeded-pool tests plus a case where a test inserts and then deletes its rows.",
+    "location": "src/pglite/broker.ts (clearEntry)",
+    "evidence": "Truncate alone, one table written, median of 30 after 5 warm-ups. All tables: 1.95ms at 2 tables, 12.86ms at 20, 39.06ms at 60. Populated table only, no RESTART IDENTITY: 0.83ms, 0.74ms, 0.77ms. IQR at most 17%. Whole reset through the pool today, one table written: 3.82ms, 15.48ms, 43.90ms (IQR at most 16%). Tables have a serial key and one secondary index, PGlite 0.6."
+  },
+  "23b74:audit-optimization:performance-engineer:rebuild-thrown-away-on-handover": {
+    "kind": "runtime",
+    "severity": "risk",
+    "name": "A contended instance is rebuilt twice when the next lease wants another state",
+    "description": "After DDL, a release rebuilds the old state, then the waiting lease rebuilds its own: 24 migration runs for 12 leases.",
+    "detail": "releaseEntry runs clearEntry before it looks at `waiting`. If the test ran DDL, clearEntry wipes and re-establishes the old state. acquireEntry then sees a state mismatch and does it all again. The first rebuild is never used. This is the shape of a migration-step suite with more tests than instances. Without DDL the discarded work is only a reset. Clearing behind the release is still right when nobody is waiting.",
+    "recommendation": "On release, if the next waiter wants a different state, end the open transaction and hand the instance over unclean, so its own rebuild is the only one. Keep the queue first in, first out.",
+    "location": "src/pglite/broker.ts (releaseEntry, clearEntry, acquireEntry)",
+    "evidence": "24 establish calls (count, 1 run, noise 0) for 12 queued leases on a pool of 1, cycling four states, each running one CREATE TABLE. 12 are needed. One rebuild at 20 tables is 47.69ms (median of 20, IQR 13%)."
+  },
+  "23b74:audit-optimization:performance-engineer:test-postgres-waits-on-disk": {
+    "kind": "runtime",
+    "severity": "risk",
+    "name": "The throwaway test Postgres server waits for disk writes it does not need",
+    "description": "The test container keeps crash safety on, adding about 1.8s to a 9.3s Postgres run; the cost grows with each lease test.",
+    "detail": "startPostgresServer runs the stock image. Creating and dropping databases waits for disk, and those tests do little else. The container is deleted at the end, so surviving a crash has no value.",
+    "recommendation": "Start the container with fsync, synchronous_commit and full_page_writes off. The CI service container needs its own equivalent, since GitHub Actions services do not take the command the same way. Keep a server named by TEST_POSTGRES_URL untouched.",
+    "location": "__tests__/__helpers__/postgresServer.ts:29, .github/workflows/ci.yml",
+    "evidence": "postgresLease and postgresGlobalSetup tests, vitest Duration, 3 runs each, postgres:18: 9.30 to 9.65s by default, 7.54 to 7.92s with the three settings off. All 44 tests pass both ways. Lease release: 17.2ms to 7.6ms (median of 30, IQR 14%)."
+  },
+  "23b74:audit-optimization:performance-engineer:slowest-file-sets-run-length": {
+    "kind": "runtime",
+    "severity": "nit",
+    "name": "One serial test file sets the length of the unit run",
+    "description": "postgresGlobalSetup.test.ts runs 6.7s of tests in series, while the next slowest file finishes in 4.1s.",
+    "detail": "Vitest runs files in parallel but the tests in a file in order, and these rewrite process.env, so they cannot run together inside one file. The gain is capped near 2.6s by the next slowest file and shrinks once the server stops waiting on disk. The split itself was not measured.",
+    "recommendation": "After the server settings change, measure again. If this file still leads, split its teardown and several-worker groups into their own file.",
+    "location": "__tests__/postgresGlobalSetup.test.ts",
+    "evidence": "Summed test times from one full verbose run: postgresGlobalSetup 6,697ms, postgresLease 4,125ms, pgliteDriver 3,523ms, every other file under 650ms."
+  },
+  "23b74:audit-optimization:performance-engineer:driver-test-boots-current-twice": {
+    "kind": "runtime",
+    "severity": "nit",
+    "name": "The driver test boots the same pglite version twice",
+    "description": "pgliteDriver.test.ts boots 3 instances to compare 2 versions; each boot costs about 0.7s of CPU on every unit run.",
+    "detail": "getDriverServerVersion creates and closes an instance per call. The driver under test is asked for in both tests. The file runs beside slower ones, so this frees CPU and memory rather than shortening the run.",
+    "recommendation": "Read each driver's version once for the file and share it between the two tests.",
+    "location": "__tests__/pgliteDriver.test.ts:7",
+    "evidence": "3 boots (count, from the code). One boot is 697.54ms (median of 20, IQR 12%), PGlite 0.6."
+  },
+  "23b74:audit-optimization:performance-engineer:frame-reader-recopies-buffer": {
+    "kind": "memory",
+    "severity": "nit",
+    "name": "The socket reader recopies the whole frame on every chunk",
+    "description": "createFrameReader copies all buffered bytes per chunk, so a 10MB result spends 75ms on copying and decoding.",
+    "detail": "Each chunk is joined to everything buffered so far, so the bytes copied grow with the square of the frame size. Results of a few rows arrive in one chunk and pay almost nothing. Only a test reading or writing many megabytes in one query notices.",
+    "recommendation": "Collect chunks in a list and join them once the frame's length has arrived. Keep it only if the small-frame time does not get worse.",
+    "location": "src/pglite/protocol.ts (createFrameReader)",
+    "evidence": "10MB frame fed in 64KB chunks: 75.02ms (median of 20, IQR 9%). 0.05MB: 0.02ms, too small to time reliably (IQR 41%). The 50MB case did not finish inside the 60s limit for the whole script."
+  },
+  "23b74:audit-optimization:performance-engineer:optional-driver-loader-copied": {
+    "kind": "code-size",
+    "severity": "nit",
+    "name": "Two copies of the optional driver loader, each with a cache Node already has",
+    "description": "loadPg and loadSqLite are the same function with different names, and both cache what `require` already caches.",
+    "detail": "Each has a createRequire, a module-level nullable cache, an early return, and a try/catch that rethrows an install hint. Node's require returns the cached module on later calls.",
+    "recommendation": "One loader that takes the package name and what it is needed for, with no cache variable. Keep both error messages word for word, and keep the specifier out of a bundler's sight.",
+    "location": "src/postgres/driver.ts, src/sqlite/index.ts:12",
+    "evidence": "2 near-copies and 2 redundant cache variables, by reading."
+  },
+  "23b74:audit-optimization:performance-engineer:sqlite-wipe-repeats-loop": {
+    "kind": "code-size",
+    "severity": "nit",
+    "name": "The SQLite wipe spells out one loop three times",
+    "description": "wipeMockDatabase repeats the same query-and-drop block for triggers, views and tables.",
+    "detail": "The blocks differ only in the object type and in the name filter that tables add. The default migration state is also written three times: in both callers' default arguments and again in establishMockDatabase.",
+    "recommendation": "Loop once over trigger, view, table in that order, keeping the name filter on tables only. Leave the default state in establishMockDatabase alone and give the callers an empty default.",
+    "location": "src/sqlite/index.ts (wipeMockDatabase, createMockDatabase, restoreMockDatabase)",
+    "evidence": "3 blocks to 1 and 3 defaults to 1, by reading."
+  },
+  "23b74:audit-optimization:performance-engineer:fingerprint-is-test-only": {
+    "kind": "code-size",
+    "severity": "nit",
+    "name": "A 73-line module in src is used only by one test",
+    "description": "getPgliteFingerprint has no caller in src and is not exported, so it is test code kept with shipped code.",
+    "detail": "Its only caller is one test in pool.test.ts, and its own comment calls it a test's assertion. It is not in the bundle, so the cost is to readers and to coverage of src.",
+    "recommendation": "Move it to __tests__/__helpers__.",
+    "location": "src/pglite/fingerprint.ts",
+    "evidence": "git grep for getPgliteFingerprint: the definition and pool.test.ts only."
+  },
+  "23b74:audit-optimization:performance-engineer:fixture-copies-and-dead-down": {
+    "kind": "code-size",
+    "severity": "nit",
+    "name": "Test fixtures carry copied helpers and four unused down functions",
+    "description": "Three fixtures copy the same establish loop, two tests copy the same lease helper, and four `down` exports are never called.",
+    "detail": "The establish loop is identical in pglitePool, pgliteSeededPool and postgresFixtures. The two pglite pool fixtures also repeat createInstance and createQueryBuilder. pool.test.ts and introspection.test.ts define the same lease helper. The package only ever imports `up` from a migration.",
+    "recommendation": "Share one function that builds establish from a list of steps, and one pglite lease helper. Delete the four `down` exports.",
+    "location": "__tests__/__helpers__, __tests__/pool.test.ts:9, __tests__/introspection.test.ts:10",
+    "evidence": "3 establish copies to 1, 2 lease helpers to 1, 4 dead exports, by git grep."
+  }
+}
