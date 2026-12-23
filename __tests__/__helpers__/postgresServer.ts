@@ -6,6 +6,10 @@ const URL_VARIABLE = 'TEST_POSTGRES_URL';
 const DEFAULT_IMAGE = 'postgres:18';
 const START_TIMEOUT = 60_000;
 
+// The container is thrown away after the run, so nothing it holds has to survive
+// a crash, and waiting on the disk only slows the tests down.
+const DURABILITY_OFF = ['-c', 'fsync=off', '-c', 'synchronous_commit=off', '-c', 'full_page_writes=off'];
+
 let container: string | undefined;
 
 /**
@@ -25,7 +29,17 @@ export async function startPostgresServer(): Promise<void> {
   try {
     const { stdout } = await execa(
       'docker',
-      ['run', '--detach', '--rm', '--env', 'POSTGRES_PASSWORD', '--publish', '127.0.0.1::5432', image],
+      [
+        'run',
+        '--detach',
+        '--rm',
+        '--env',
+        'POSTGRES_PASSWORD',
+        '--publish',
+        '127.0.0.1::5432',
+        image,
+        ...DURABILITY_OFF,
+      ],
       { env: { POSTGRES_PASSWORD: password } },
     );
 

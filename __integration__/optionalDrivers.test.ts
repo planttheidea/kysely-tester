@@ -1,5 +1,6 @@
+import { inject } from 'vitest';
 import type { ConsumerProject } from './__helpers__/consumerProject.js';
-import { createConsumerProject, packPackage } from './__helpers__/consumerProject.js';
+import { createConsumerProject } from './__helpers__/consumerProject.js';
 
 /**
  * Holds the three drivers to their `peerDependenciesMeta.optional` promise.
@@ -13,14 +14,10 @@ import { createConsumerProject, packPackage } from './__helpers__/consumerProjec
  * driver on disk — the only way to see it is a project that deliberately
  * installs one and not the others.
  */
-let tarball: string;
+const tarball = inject('tarball');
 
 /** `pg` by its quoted name, since the bare letters turn up in plenty of others. */
 const PG_REFERENCE = /['"`]pg['"`]/;
-
-beforeAll(async () => {
-  tarball = await packPackage();
-}, 300_000);
 
 const WIDGET_MIGRATION = `import type { AnyKysely } from '@planttheidea/kysely-tester';
 
