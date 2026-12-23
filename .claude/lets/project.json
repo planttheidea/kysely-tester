@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 12,
+  "description": "Database unit and integration testing infrastructure via kysely, backed by PGlite, SQLite, or Postgres.",
+  "commands": {
+    "test": "npm run test:unit -- <path>",
+    "format": "npm run format",
+    "verify": "npm run format:check && npm run lint",
+    "typecheck": "npm run typecheck",
+    "build": "npm run build",
+    "ci": "npm run release:scripts"
+  },
+  "repo": {
+    "packageManager": "yarn",
+    "defaultBranch": "main",
+    "generated": ["yarn.lock"],
+    "branchPrefix": "{type}/",
+    "worktrees": true
+  },
+  "packages": {
+    "kysely-tester": {
+      "kind": "library",
+      "path": ".",
+      "description": "Vitest pools, leases, and column matchers for testing kysely code against real databases.",
+      "language": ["typescript"],
+      "runtime": ["node"],
+      "database": ["postgres", "sqlite"],
+      "databaseAccess": ["kysely"],
+      "unitTest": ["vitest"],
+      "formatter": ["prettier", "eslint"],
+      "buildTool": ["rollup"],
+      "ci": ["github-actions"]
+    }
+  },
+  "hooks": {
+    "guards": true,
+    "context": true,
+    "check": true,
+    "statusline": true
+  }
+}
