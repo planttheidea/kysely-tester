@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Bug fixes
+
+- **pglite pool:** A lease given up while it was still queued now goes back to the pool. Before, a test that timed out
+  waiting, or a worker that was killed, could be granted the database later and never return it, which left the pool one
+  database short for the rest of the run and could hang every later test.
+
 ## 1.2.0
 
 ### Features

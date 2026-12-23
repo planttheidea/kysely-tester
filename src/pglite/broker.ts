@@ -619,13 +619,15 @@ export async function createPglitePool(config: PglitePoolConfig): Promise<Pglite
       lastUsedAt = Date.now();
       sockets.delete(socket);
 
-      if (leased === null) {
-        return;
-      }
-
-      const released = leased;
-      leased = null;
+      // Asked only once every earlier request is done. An acquire still queued
+      // here is granted later, and nobody is left to release it.
       pending = pending.then(() => {
+        if (leased === null) {
+          return;
+        }
+
+        const released = leased;
+        leased = null;
         releaseEntry(released);
       });
     });
