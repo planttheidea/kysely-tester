@@ -44,21 +44,6 @@ const BASE_DEPENDENCIES = ['@types/node', 'kysely', 'typescript', 'vitest'] as c
 const PACKAGE_ROOT = join(import.meta.dirname, '..', '..');
 
 /**
- * Packs this package exactly as `npm publish` would send it.
- *
- * Building first, because the tarball carries `dist` and nothing else — a stale
- * build would have the suite testing the previous commit.
- */
-export async function packPackage(): Promise<string> {
-  const output = join(await mkdtemp(join(tmpdir(), 'kysely-tester-pack-')), 'package.tgz');
-
-  await execa('npm', ['run', 'build:dist'], { cwd: PACKAGE_ROOT });
-  await execa('yarn', ['pack', '--out', output], { cwd: PACKAGE_ROOT });
-
-  return output;
-}
-
-/**
  * Builds a throwaway package that depends on this one the way a real consumer
  * does — through a packed tarball in `node_modules`, not a workspace link.
  *

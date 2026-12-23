@@ -417,6 +417,9 @@ to read it as TypeScript.
 that is not set, which takes Docker. `TEST_POSTGRES_IMAGE` picks another image, and `npm run test:postgres-19` runs the
 Postgres tests against 19.
 
+The test runs build `dist` themselves when a test needs it. Set `TEST_DIST_BUILT=1` to skip that, only if you have just
+run the build. Run one file with `npm run test:unit -- <name>`: it starts only the databases that file needs.
+
 ## License
 
 MIT

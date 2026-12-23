@@ -1,5 +1,6 @@
+import { inject } from 'vitest';
 import type { ConsumerProject } from './__helpers__/consumerProject.js';
-import { createConsumerProject, packPackage } from './__helpers__/consumerProject.js';
+import { createConsumerProject } from './__helpers__/consumerProject.js';
 
 /**
  * Exercises the package from outside itself, against the tarball `npm publish`
@@ -14,7 +15,7 @@ import { createConsumerProject, packPackage } from './__helpers__/consumerProjec
 let project: ConsumerProject;
 
 beforeAll(async () => {
-  project = await createConsumerProject(await packPackage());
+  project = await createConsumerProject(inject('tarball'));
 
   await project.write(
     'tsconfig.json',
