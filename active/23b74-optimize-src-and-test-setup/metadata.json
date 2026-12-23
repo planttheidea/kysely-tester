@@ -1,0 +1,7 @@
+{
+  "slug": "23b74-optimize-src-and-test-setup",
+  "featureId": "23b74",
+  "title": "Optimize src and test setup",
+  "description": "Audit all of src and the test setup (test helpers, global setups, and vitest configs) for waste in runtime, memory, and code size, so the library's pools, leases, and matchers, and the project's own test runs, get faster and lighter with behavior unchanged.",
+  "createdAt": "2026-12-23T16:30:06.356Z"
+}
