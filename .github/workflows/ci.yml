@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: corepack enable
+      - run: yarn install --immutable
+      - run: npm run format:check
+      - run: npm run typecheck
+      - run: npm run lint
+
+  unit:
+    name: unit (postgres ${{ matrix.postgres }}, pglite ${{ matrix.pglite }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pglite: '0.6', postgres: 15 }
+          - { pglite: '0.6', postgres: 18 }
+          - { pglite: '0.6', postgres: 19 }
+          - { legacy: '1', pglite: '0.5', postgres: 18 }
+    services:
+      postgres: &postgres
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd "pg_isready --host 127.0.0.1" --health-interval 2s --health-retries 30
+        ports:
+          - 5432:5432
+    env:
+      PGLITE_LEGACY: ${{ matrix.legacy }}
+      TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: corepack enable
+      - run: yarn install --immutable
+      - run: npm run test:unit
+
+  integration:
+    name: integration (pglite ${{ matrix.pglite }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pglite: '0.6', postgres: 18 }
+          - { legacy: '1', pglite: '0.5', postgres: 18 }
+    services:
+      postgres: *postgres
+    env:
+      PGLITE_LEGACY: ${{ matrix.legacy }}
+      TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: corepack enable
+      - run: yarn install --immutable
+      - run: npm run test:integration
