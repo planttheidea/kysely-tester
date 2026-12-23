@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.1
 
 ### Bug fixes
 
@@ -11,9 +11,17 @@
 ### Performance
 
 - **pglite pool:** Clearing a released database now truncates only the tables the test wrote to, instead of every table
-  the migrations left empty. The cost no longer grows with the size of the schema.
+  the migrations left empty. A reset goes from 36ms to 4ms with 60 tables.
 - **pglite pool:** A database handed straight to a waiting lease that wants a different migration state is rebuilt once.
   Before, it was first cleared for the state it was leaving, which after DDL meant replaying the migrations twice.
+
+### Internal
+
+- A unit test run starts only the databases its files need. `dist` is built once per run, and only when a test uses it.
+  `TEST_DIST_BUILT=1` skips the build, which lets `release:scripts` and the release hooks build once, before the tests.
+- The integration tests pack the package once per run and remove the tarball afterwards.
+- The Postgres container the tests start locally no longer waits for disk writes.
+- Fixed a flaky Postgres test that could fail a run after every test had passed.
 
 ## 1.2.0
 
