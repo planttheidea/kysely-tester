@@ -21,6 +21,8 @@ describe('the published entry point', () => {
         "createMockSqliteDatabaseFactory",
         "createPglitePoolGlobalSetup",
         "createPooledPglite",
+        "createPostgresGlobalSetup",
+        "createPostgresLeaseFactory",
         "extendExpect",
         "getDomain",
         "getDomains",
