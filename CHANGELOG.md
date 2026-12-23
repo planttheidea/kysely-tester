@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Performance
+
+- **pglite pool:** Clearing a released database now truncates only the tables the test wrote to, instead of every table
+  the migrations left empty. The cost no longer grows with the size of the schema.
+- **pglite pool:** A database handed straight to a waiting lease that wants a different migration state is rebuilt once.
+  Before, it was first cleared for the state it was leaving, which after DDL meant replaying the migrations twice.
+
 ## 1.2.0
 
 ### Features

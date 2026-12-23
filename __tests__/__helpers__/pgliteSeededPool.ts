@@ -28,6 +28,13 @@ const STEPS = [
         .addColumn('id', 'serial', (col) => col.primaryKey())
         .addColumn('plugin_id', 'text', (col) => col.notNull().references('plugin.id'))
         .execute();
+      // Empty like `license`, and pointing at it, so emptying `license` has to
+      // cascade while emptying this one should leave `license` alone.
+      await db.schema
+        .createTable('note')
+        .addColumn('id', 'serial', (col) => col.primaryKey())
+        .addColumn('license_id', 'integer', (col) => col.references('license.id'))
+        .execute();
     },
   },
   {
