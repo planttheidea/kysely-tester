@@ -2,18 +2,21 @@ import type { ConsumerProject } from './__helpers__/consumerProject.js';
 import { createConsumerProject, packPackage } from './__helpers__/consumerProject.js';
 
 /**
- * Holds the two drivers to their `peerDependenciesMeta.optional` promise.
+ * Holds the three drivers to their `peerDependenciesMeta.optional` promise.
  *
- * Both are declared optional, but declaring it is not the same as meaning it: a
+ * All are declared optional, but declaring it is not the same as meaning it: a
  * static `import` anywhere in the module graph the public entry pulls in gets
  * hoisted and evaluated on any import of this package at all, so a consumer who
  * leases only from the pglite pool would still be made to install a native
  * sqlite binding nothing in their suite ever calls. That is invisible from the
  * in-repo suite and from `consumer.test.ts` alike, because both have every
  * driver on disk — the only way to see it is a project that deliberately
- * installs one and not the other.
+ * installs one and not the others.
  */
 let tarball: string;
+
+/** `pg` by its quoted name, since the bare letters turn up in plenty of others. */
+const PG_REFERENCE = /['"`]pg['"`]/;
 
 beforeAll(async () => {
   tarball = await packPackage();
@@ -46,7 +49,7 @@ function writeTsconfig(project: ConsumerProject, { skipLibCheck }: { skipLibChec
   );
 }
 
-describe('a consumer that installs pglite and not sqlite', () => {
+describe('a consumer that installs only pglite', () => {
   let project: ConsumerProject;
 
   beforeAll(async () => {
@@ -124,12 +127,13 @@ describe('a consumer that installs pglite and not sqlite', () => {
     await project?.cleanup();
   });
 
-  test('runs its suite without ever reaching for better-sqlite3', async () => {
+  test('runs its suite without ever reaching for another driver', async () => {
     const { exitCode, output } = await project.test();
 
     // Both entries a test run loads have to stay clear of the driver: the public
     // one the test imports, and the pool sidecar the global setup forks.
     expect(output).not.toMatch(/better-sqlite3/);
+    expect(output).not.toMatch(PG_REFERENCE);
     expect(exitCode, output).toBe(0);
   }, 300_000);
 
@@ -139,7 +143,7 @@ describe('a consumer that installs pglite and not sqlite', () => {
     expect(exitCode, output).toBe(0);
   }, 300_000);
 
-  test('has no sqlite type reference for `skipLibCheck` to be hiding', async () => {
+  test('has no type reference to another driver for `skipLibCheck` to be hiding', async () => {
     await writeTsconfig(project, { skipLibCheck: false });
 
     try {
@@ -150,13 +154,14 @@ describe('a consumer that installs pglite and not sqlite', () => {
       // is not this package's business — the claim under test is only that no
       // complaint is about the driver that was left out.
       expect(output).not.toMatch(/better-sqlite3/);
+      expect(output).not.toMatch(PG_REFERENCE);
     } finally {
       await writeTsconfig(project, { skipLibCheck: true });
     }
   }, 300_000);
 });
 
-describe('a consumer that installs sqlite and not pglite', () => {
+describe('a consumer that installs only sqlite', () => {
   let project: ConsumerProject;
 
   beforeAll(async () => {
@@ -201,16 +206,28 @@ describe('a consumer that installs sqlite and not pglite', () => {
         }
       });`,
     );
+
+    await project.write(
+      'postgres.test.ts',
+      `import { createPostgresGlobalSetup } from '@planttheidea/kysely-tester';
+
+      test('says which driver is missing when Postgres is asked for', async () => {
+        const { setup } = createPostgresGlobalSetup({ connectionString: 'postgres://localhost/postgres' });
+
+        await expect(setup()).rejects.toThrow('has to be installed to lease a Postgres database');
+      });`,
+    );
   }, 300_000);
 
   afterAll(async () => {
     await project?.cleanup();
   });
 
-  test('runs its suite without ever reaching for pglite', async () => {
+  test('runs its suite without ever reaching for another driver', async () => {
     const { exitCode, output } = await project.test();
 
     expect(output).not.toMatch(/@electric-sql\/pglite/);
+    expect(output).not.toMatch(PG_REFERENCE);
     expect(exitCode, output).toBe(0);
   }, 300_000);
 
@@ -220,7 +237,7 @@ describe('a consumer that installs sqlite and not pglite', () => {
     expect(exitCode, output).toBe(0);
   }, 300_000);
 
-  test('has no pglite type reference for `skipLibCheck` to be hiding', async () => {
+  test('has no type reference to another driver for `skipLibCheck` to be hiding', async () => {
     await writeTsconfig(project, { skipLibCheck: false });
 
     try {
@@ -232,6 +249,116 @@ describe('a consumer that installs sqlite and not pglite', () => {
       // the type parameter exist to avoid. Same reasoning as the pglite
       // direction on why the exit code is not the assertion.
       expect(output).not.toMatch(/@electric-sql\/pglite/);
+      expect(output).not.toMatch(PG_REFERENCE);
+    } finally {
+      await writeTsconfig(project, { skipLibCheck: true });
+    }
+  }, 300_000);
+});
+
+describe('a consumer that installs only pg', () => {
+  let project: ConsumerProject;
+
+  beforeAll(async () => {
+    // Without `@types/pg`, which a consumer has no reason to install either.
+    project = await createConsumerProject(tarball, { drivers: ['postgres'] });
+
+    await writeTsconfig(project, { skipLibCheck: true });
+
+    await project.write(
+      'vitest.config.ts',
+      `import { defineConfig } from 'vitest/config';
+
+      export default defineConfig({
+        test: {
+          globals: true,
+          globalSetup: ['./testing/globalSetup.ts'],
+          setupFiles: ['@planttheidea/kysely-tester/setup'],
+          testTimeout: 60_000,
+        },
+      });`,
+    );
+
+    await project.write('migrations/createWidgetTable.ts', WIDGET_MIGRATION);
+
+    await project.write(
+      'testing/globalSetup.ts',
+      `import { createPostgresGlobalSetup } from '@planttheidea/kysely-tester';
+
+      export const { setup, teardown } = createPostgresGlobalSetup({
+        connectionString: () => process.env.TEST_POSTGRES_URL ?? '',
+      });`,
+    );
+
+    await project.write(
+      'testing/postgres.ts',
+      `import type { AnyKysely, MigrationState } from '@planttheidea/kysely-tester';
+      import { createPostgresLeaseFactory } from '@planttheidea/kysely-tester';
+      import { up as createWidgetTable } from '../migrations/createWidgetTable.js';
+
+      export const { createLease } = createPostgresLeaseFactory({
+        establish: async (db: AnyKysely, state: MigrationState): Promise<void> => {
+          if (state !== null) {
+            await createWidgetTable(db);
+          }
+        },
+        name: 'consumer',
+      });`,
+    );
+
+    await project.write(
+      'postgres.test.ts',
+      `import { getTable } from '@planttheidea/kysely-tester';
+      import { onTestFinished } from 'vitest';
+      import { createLease } from './testing/postgres.js';
+
+      interface Schema {
+        widget: { id: number };
+      }
+
+      test('leases a migrated database with no other driver on disk', async () => {
+        const lease = createLease();
+
+        onTestFinished(() => lease.release());
+        await lease.connect();
+
+        const db = lease.getKysely<Schema>();
+
+        await db.insertInto('widget').values({ id: 1 }).execute();
+
+        expect(lease.connectionString).toContain('kysely_tester_');
+        expect(await getTable(db, 'widget')).toHaveColumns({ id: 'int4' });
+        expect(await lease.getKysely<Schema>().selectFrom('widget').selectAll().execute()).toEqual([{ id: 1 }]);
+      });`,
+    );
+  }, 300_000);
+
+  afterAll(async () => {
+    await project?.cleanup();
+  });
+
+  test('runs its suite without ever reaching for another driver', async () => {
+    const { exitCode, output } = await project.test();
+
+    expect(output).not.toMatch(/@electric-sql\/pglite|better-sqlite3/);
+    expect(exitCode, output).toBe(0);
+  }, 300_000);
+
+  test('typechecks against the shipped declarations', async () => {
+    const { exitCode, output } = await project.typecheck();
+
+    expect(exitCode, output).toBe(0);
+  }, 300_000);
+
+  test('has no type reference to any driver for `skipLibCheck` to be hiding', async () => {
+    await writeTsconfig(project, { skipLibCheck: false });
+
+    try {
+      const { output } = await project.typecheck();
+
+      // `pg` included: it is installed here, but its types are not.
+      expect(output).not.toMatch(PG_REFERENCE);
+      expect(output).not.toMatch(/@electric-sql\/pglite|better-sqlite3/);
     } finally {
       await writeTsconfig(project, { skipLibCheck: true });
     }
